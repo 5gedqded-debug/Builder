@@ -67,7 +67,8 @@ fun ScreenFrame(title: String, onBack: () -> Unit, content: @Composable ColumnSc
     }
 }
 private val Brush2 = Color(0xFF2B4A2A)
-private fun Modifier.safePadding() = this.windowInsetsPadding(WindowInsets.displayCutout).padding(12.dp)
+@Composable
+private fun Modifier.safePadding(): Modifier = this.windowInsetsPadding(WindowInsets.displayCutout).padding(12.dp)
 
 @Composable
 fun CareerScreen(done: Int, onBack: () -> Unit, play: (Int) -> Unit) {
