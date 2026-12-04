@@ -1,10 +1,15 @@
 import com.buildalot.core.*
-fun main() {
+fun main(a: Array<String>) {
+    if (a.isNotEmpty()) { dbg(a[0].toInt()); return }
     var bad = 0
-    for (l in CAREER + CASUAL) {
-        val (s, t) = Bot.play(l, if (l.deadline > 0) l.deadline * 1.5f else 6000f)
-        val ok = s == Status.WON && (l.deadline == 0f || t <= l.deadline)
-        if (!ok) { bad++; println("L${l.index} FAIL " + debugLevel(l)) }
+    for (l in PC_LEVELS) {
+        val (s, t) = Bot.play(l)
+        val ok = s == Status.WON
+        if (!ok) {
+            bad++
+            val g = Game(l); var tt = 0f; while (g.status == Status.RUNNING && tt < l.time) { Bot.think(g); g.tick(0.5f); tt += 0.5f }
+            println("L${l.n} FAIL time=${l.time} plots=${l.plots.size} money=${g.money} w=${g.workers} mats=${g.materials} " + l.goals.joinToString { "${it.type}:${g.progress(it)}" })
+        } else println("L${l.n} ok t=${t.toInt()}/${l.time} (expert ${l.expert})")
     }
     println("failures: $bad")
 }

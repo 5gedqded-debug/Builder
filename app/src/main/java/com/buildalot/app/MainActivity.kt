@@ -14,15 +14,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import com.buildalot.core.CAREER
-import com.buildalot.core.CASUAL
-import com.buildalot.core.Level
+import com.buildalot.core.PC_LEVELS
 import kotlinx.coroutines.launch
 
 sealed interface Screen {
-    data object Splash : Screen; data object Menu : Screen; data object Career : Screen; data object Casual : Screen
-    data object Settings : Screen; data object Help : Screen; data object About : Screen
-    data class Play(val level: Level) : Screen
+    data object Splash : Screen; data object Menu : Screen; data object Career : Screen; data object Settings : Screen
+    data class Play(val index: Int) : Screen
 }
 
 class MainActivity : ComponentActivity() {
@@ -30,10 +27,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        Assets.init(this)
+        Pic.init(this)
         audio = Audio(this)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        WindowInsetsControllerCompat(window, window.decorView).apply {          // иммерсивный режим
+        WindowInsetsControllerCompat(window, window.decorView).apply {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsetsCompat.Type.systemBars())
         }
@@ -42,32 +39,23 @@ class MainActivity : ComponentActivity() {
             val scope = rememberCoroutineScope()
             var screen by remember { mutableStateOf<Screen>(Screen.Splash) }
             val done by settings.careerDone.collectAsState(initial = 0)
-            val casualDone by settings.casualDone.collectAsState(initial = 0)
             val sound by settings.sound.collectAsState(initial = true)
             val vib by settings.vibration.collectAsState(initial = true)
             LaunchedEffect(sound, vib) { audio.soundOn = sound; audio.vibrationOn = vib; if (!sound) audio.stopMusic() }
-            LaunchedEffect(screen is Screen.Play) { if (screen !is Screen.Play && sound) audio.music(0x12c) }
+            LaunchedEffect(screen is Screen.Play) { if (screen !is Screen.Play && sound) audio.music("globe") }
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 when (val s = screen) {
                     Screen.Splash -> SplashScreen { screen = Screen.Menu }
-                    Screen.Menu -> { BackHandler { finish() }; MenuScreen(done, { screen = it }, { finish() }) }
+                    Screen.Menu -> { BackHandler { finish() }; MenuScreen(done, { screen = Screen.Career }, { screen = Screen.Settings }, { finish() }) }
                     Screen.Career -> { BackHandler { screen = Screen.Menu }
-                        CareerScreen(done, { screen = Screen.Menu }) { screen = Screen.Play(CAREER[it]) } }
-                    Screen.Casual -> { BackHandler { screen = Screen.Menu }
-                        CasualScreen(casualDone, { screen = Screen.Menu }) { screen = Screen.Play(CASUAL[it]) } }
+                        CareerScreen(done, { screen = Screen.Menu }) { screen = Screen.Play(it) } }
                     Screen.Settings -> { BackHandler { screen = Screen.Menu }
                         SettingsScreen(sound, vib, { scope.launch { settings.setSound(it) } }, { scope.launch { settings.setVibration(it) } },
                             { scope.launch { settings.clear() } }) { screen = Screen.Menu } }
-                    Screen.Help -> { BackHandler { screen = Screen.Menu }; TextScreen(Assets.s(381), Assets.s(70)) { screen = Screen.Menu } }
-                    Screen.About -> { BackHandler { screen = Screen.Menu }
-                        TextScreen(Assets.s(54), "Застройщик\nВерсия " + Assets.s(30) + Assets.s(74) + Assets.s(75).replace("\$Name:  \$", "")) { screen = Screen.Menu } }
-                    is Screen.Play -> GameScreen(s.level, audio,
-                        onWin = { scope.launch { if (s.level.casual) settings.setCasualDone(s.level.index - 100 + 1) else settings.setCareerDone(s.level.index + 1) } },
-                        onNext = {
-                            val nextIdx = if (s.level.casual) -1 else s.level.index + 1
-                            screen = if (nextIdx in CAREER.indices) Screen.Play(CAREER[nextIdx]) else if (s.level.casual) Screen.Casual else Screen.Career
-                        },
-                        onQuit = { screen = if (s.level.casual) Screen.Casual else Screen.Career })
+                    is Screen.Play -> GameScreen(PC_LEVELS[s.index], audio,
+                        onWin = { scope.launch { settings.setCareerDone(s.index + 1) } },
+                        onNext = { screen = if (s.index + 1 in PC_LEVELS.indices) Screen.Play(s.index + 1) else Screen.Career },
+                        onQuit = { screen = Screen.Career })
                 }
             }
         }

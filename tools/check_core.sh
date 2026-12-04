@@ -1,5 +1,5 @@
 #!/bin/bash
-# Проверка ядра игры вне Android: компиляция + прогон бота по всем 41 уровню (нужны kotlinc или kotlin-compiler-embeddable).
+# Проверка ядра вне Android: компиляция + бот по всем 35 реальным уровням PC-версии.
 set -e
 cd "$(dirname "$0")/.."
 OUT=$(mktemp -d)

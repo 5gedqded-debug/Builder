@@ -1,30 +1,29 @@
 package com.buildalot.core
 
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.random.Random
 
-enum class Result { OK, NO_MONEY, NO_WORKERS, NO_MATS, NO_WORKERS_MATS, BUSY, LOCKED, MAX, NEED_WORKSHOP, NEED_SAWMILL, INVALID }
-
+enum class Result { OK, NO_MONEY, NO_WORKERS, NO_MATS, NO_WORKERS_MATS, BUSY, LOCKED, MAX, NEED_WORKSHOP, NEED_SAWMILL, NEED_BLUEPRINT, INVALID }
 enum class Status { RUNNING, WON, LOST }
 
-class Game(val level: Level, seed: Long = level.index.toLong() * 7919 + 13) {
+class Game(val level: PcLevel, seed: Long = level.n * 7919L + 13) {
     val rnd = Random(seed)
     val lots = ArrayList<Lot>()
-    var money = level.startMoney
-    var workers = level.startWorkers
-    var materials = level.startMats
+    var money = level.money
+    var workers = level.workers
+    var materials = level.mats
     var time = 0f
     var rentTimer = 0f
     var donating = false
     var status = Status.RUNNING
-    var matsOrder: Pair<Int, Float>? = null   // (кол-во, осталось секунд)
+    var matsOrder: Pair<Int, Float>? = null
     var trainLeft = 0f
     var pendingWorkers = 0
-    var lastRentIncome = 0
-    // счётчики для целей
-    var bought = 0; var constructed = 0; var sold = 0; var demolished = 0; var repaired = 0; var inspected = 0; var permitsBought = 0
-    private var damageTimer = 45f; private var saleTimer = 20f; private var taxTimerGlobal = 60f
+    val blueprints = HashSet<Int>(level.blueprints)
+    val boughtBlueprints = HashSet<Int>()
+    var constructed = 0; var sold = 0; var demolished = 0; var repaired = 0; var inspected = 0; var permitsBought = 0
+    var collected = 0
+    private var damageTimer = 40f; private var saleTimer = 18f; private var taxTimerGlobal = 60f
 
     companion object {
         const val RENT_PERIOD = 30f
@@ -34,31 +33,45 @@ class Game(val level: Level, seed: Long = level.index.toLong() * 7919 + 13) {
     }
 
     init {
-        val total = level.cols * level.rows
-        val prem = (0 until total).shuffled(rnd).take(level.premierCount).toSet()
-        for (i in 0 until total) lots.add(Lot(i, i % level.cols, i / level.cols, i in prem))
-        val premList = lots.filter { it.premier }
-        premList.take((premList.size * 0.6f).toInt().coerceAtLeast(if (premList.isNotEmpty()) 1 else 0)).forEach { it.playerOwned = true }
-        val order = (0 until total).filter { !lots[it].premier }.shuffled(rnd)
+        val order = level.plots.indices.shuffled(rnd)
+        level.plots.forEachIndexed { i, p -> lots.add(Lot(i, p.x, p.y, p.prime == 1)) }
         var k = 0
-        // постройки, не являющиеся целью уровня, уже стоят (открыты на прошлых уровнях)
-        val goalBuildings = level.goals.mapNotNull { it.building }.toSet()
-        for (b in level.buildings) if (b !in goalBuildings && k < order.size) { val l = lots[order[k++]]; l.playerOwned = true; l.building = b }
-        repeat(level.ownedHouses) { if (k < order.size) { val l = lots[order[k++]]; l.playerOwned = true; l.house = level.houses.first() } }
-        repeat(level.ownedEmpty) { if (k < order.size) lots[order[k++]].playerOwned = true }
-        while (k < order.size) { val l = lots[order[k++]]; if (rnd.nextFloat() < 0.7f) l.house = level.houses.random(rnd) }
-        lots.filter { it.playerOwned && it.hasHouse }.take(level.damagedStart).forEach { it.damaged = true }
+        fun give(counts: List<Int>, mine: Boolean) {
+            for (m in counts.indices) repeat(counts[m]) { if (k < order.size) { val l = lots[order[k++]]; l.playerOwned = mine; l.model = m } }
+        }
+        // чужие дома не ставим на золотые (premier) участки — их можно купить пустыми
+        val primeFirst = order.sortedByDescending { lots[it].premier }
+        var kk = 0
+        fun giveP(counts: List<Int>, mine: Boolean) {
+            for (m in counts.indices) repeat(counts[m]) { if (kk < primeFirst.size) { val l = lots[primeFirst[kk++]]; l.playerOwned = mine; l.model = m } }
+        }
+        if (false) give(level.playerModels, true)
+        // игроку — модели из layout (сначала пустые участки на premier), остальным — на обычные
+        run {
+            val prime = order.filter { lots[it].premier }; val norm = order.filter { !lots[it].premier }
+            val pl = ArrayList<Int>(); level.playerModels.forEachIndexed { m, c -> repeat(c) { pl.add(m) } }
+            val ot = ArrayList<Int>(); level.gameModels.forEachIndexed { m, c -> repeat(c) { ot.add(m) } }
+            pl.sort(); // пустые (0) идут первыми -> на premier
+            val slots = (prime + norm).toMutableList()
+            for (m in pl) if (slots.isNotEmpty()) { val l = lots[slots.removeAt(0)]; l.playerOwned = true; l.model = m }
+            // чужие: сначала на обычные участки
+            val rest = slots.sortedBy { lots[it].premier }.toMutableList()
+            for (m in ot.sortedDescending()) if (rest.isNotEmpty()) { val l = lots[rest.removeAt(0)]; l.playerOwned = false; l.model = if (l.premier) 0 else m }
+            k = order.size
+        }
+        while (k < order.size) { lots[order[k++]].model = 0 }
     }
 
     // ---------- Запросы ----------
-    fun hasBuilding(b: BuildingType) = lots.any { it.building == b && it.job == null }
+    fun has(model: Int) = lots.any { it.model == model && it.job == null }
     val busyWorkers get() = lots.sumOf { it.job?.workers ?: 0 }
     val freeWorkers get() = workers - busyWorkers
-    val rentIncome get() = lots.filter { it.playerOwned && it.hasHouse && !it.damaged && it.tax == 0 && it.job?.kind != JobKind.CONSTRUCT }.sumOf { it.rent() }
-    val potentialIncome get() = lots.filter { it.playerOwned && it.hasHouse }.sumOf { it.rent() }
-    fun workerPrice() = (WORKER_BASE * (workers + 1) / 2).let { if (hasBuilding(BuildingType.WORKSHOP)) it / 2 else it }
-    fun matPrice(i: Int) = MAT_PACKS[i].second.let { if (hasBuilding(BuildingType.SAWMILL)) (it * 0.7f).toInt() else it }
-    fun matTime(i: Int) = listOf(6f, 12f, 20f)[i] * (if (hasBuilding(BuildingType.SAWMILL)) 0.4f else 1f)
+    val rentIncome get() = lots.filter { it.playerOwned && it.isHouse && !it.damaged && it.tax == 0 && it.job?.kind != JobKind.CONSTRUCT }.sumOf { it.rent() }
+    val potentialIncome get() = lots.filter { it.playerOwned && it.isHouse }.sumOf { it.rent() }
+    fun workerPrice() = (WORKER_BASE * (workers + 1) / 2).let { if (has(WORKSHOP)) it / 2 else it }
+    fun matPrice(i: Int) = MAT_PACKS[i].second.let { if (has(SAWMILL)) (it * 0.7f).toInt() else it }
+    fun matTime(i: Int) = listOf(6f, 12f, 20f)[i] * (if (has(SAWMILL)) 0.4f else 1f)
+    fun upgradeCost(l: Lot) = ((l.info?.mats ?: 0) * 0.4f).toInt()
 
     private fun need(w: Int, m: Int): Result {
         val lw = freeWorkers < w; val lm = materials < m
@@ -70,42 +83,42 @@ class Game(val level: Level, seed: Long = level.index.toLong() * 7919 + 13) {
     }
 
     // ---------- Действия ----------
-    fun construct(l: Lot, t: HouseType): Result {
-        if (!l.playerOwned || !l.isEmpty || l.job != null) return Result.INVALID
-        if (t !in level.houses) return Result.LOCKED
-        val r = start(l, Job(JobKind.CONSTRUCT, t.time, t.workers, house = t), t.mats)
-        return r
+    fun buyBlueprint(model: Int): Result {
+        val mi = MODELS[model] ?: return Result.INVALID
+        if (model in blueprints) return Result.MAX
+        if (model !in level.available) return Result.LOCKED
+        if (money < mi.blueprint) return Result.NO_MONEY
+        money -= mi.blueprint; blueprints.add(model); boughtBlueprints.add(model); return Result.OK
     }
-    fun constructBuilding(l: Lot, b: BuildingType): Result {
+    fun construct(l: Lot, model: Int): Result {
+        val mi = MODELS[model] ?: return Result.INVALID
         if (!l.playerOwned || !l.isEmpty || l.job != null) return Result.INVALID
-        if (b !in level.buildings) return Result.LOCKED
-        return start(l, Job(JobKind.CONSTRUCT, b.time, b.workers, building = b), b.mats)
+        if (model !in blueprints) return Result.NEED_BLUEPRINT
+        return start(l, Job(JobKind.CONSTRUCT, mi.time, mi.workers, model), mi.mats)
     }
-    fun upgradeCost(l: Lot) = (l.house!!.mats * 0.4f).toInt()
     fun upgrade(l: Lot): Result {
-        val h = l.house ?: return Result.INVALID
-        if (!l.playerOwned || l.job != null || l.damaged) return Result.INVALID
+        val mi = l.info ?: return Result.INVALID
+        if (!mi.house || !l.playerOwned || l.job != null || l.damaged) return Result.INVALID
         if (l.upgrades >= level.maxUpgrades) return Result.MAX
-        if (l.upgrades == 3) { if (!hasBuilding(BuildingType.SAWMILL)) return Result.NEED_SAWMILL; if (!l.permit) return Result.LOCKED }
-        val r = start(l, Job(JobKind.UPGRADE, h.time * 0.5f, max(1, h.workers - 1)), upgradeCost(l))
-        return r
+        if (l.upgrades == 3) { if (!has(SAWMILL)) return Result.NEED_SAWMILL; if (!l.permit) return Result.LOCKED }
+        return start(l, Job(JobKind.UPGRADE, mi.time * 0.5f, max(1, mi.workers - 1)), upgradeCost(l))
     }
     fun buyPermit(l: Lot): Result {
-        if (!l.playerOwned || !l.hasHouse || l.job != null) return Result.INVALID
+        if (!l.playerOwned || !l.isHouse || l.job != null) return Result.INVALID
         if (l.permit) return Result.MAX
-        if (!hasBuilding(BuildingType.SAWMILL)) return Result.NEED_SAWMILL
+        if (!has(SAWMILL)) return Result.NEED_SAWMILL
         if (money < PERMIT_COST) return Result.NO_MONEY
         money -= PERMIT_COST; l.job = Job(JobKind.PERMIT, 5f, 0); return Result.OK
     }
     fun repair(l: Lot): Result {
-        val h = l.house ?: return Result.INVALID
+        val mi = l.info ?: return Result.INVALID
         if (!l.damaged || l.job != null) return Result.INVALID
-        val f = if (l.damagedFor > 60f && level.damageRate > 1f) 2 else 1
-        return start(l, Job(JobKind.REPAIR, 6f * f, f * max(1, h.workers / 2)), (h.mats * 0.2f * f).toInt())
+        val f = if (l.damagedFor > 60f && level.n >= 19) 2 else 1
+        return start(l, Job(JobKind.REPAIR, 6f * f, f * max(1, mi.workers / 2)), (mi.mats * 0.2f * f).toInt())
     }
     fun inspect(l: Lot): Result {
-        if (!l.playerOwned || !l.hasHouse || l.job != null) return Result.INVALID
-        if (!hasBuilding(BuildingType.WORKSHOP)) return Result.NEED_WORKSHOP
+        if (!l.playerOwned || !l.isHouse || l.job != null) return Result.INVALID
+        if (!has(WORKSHOP)) return Result.NEED_WORKSHOP
         if (l.inspected) return Result.MAX
         return start(l, Job(JobKind.INSPECT, 5f, 1), 10)
     }
@@ -113,18 +126,18 @@ class Game(val level: Level, seed: Long = level.index.toLong() * 7919 + 13) {
         if (!l.playerOwned || l.isEmpty || l.job != null) return Result.INVALID
         return start(l, Job(JobKind.DEMOLISH, 6f, 1), 0)
     }
+    fun collect(l: Lot): Int { val r = l.rentReady; if (r > 0) { money += r; collected += r; l.rentReady = 0 }; return r }
+    fun collectAll(): Int = lots.filter { it.playerOwned }.sumOf { collect(it) }
     fun listHouse(l: Lot, on: Boolean = true): Result {
-        if (!l.playerOwned || !l.hasHouse || l.job != null) return Result.INVALID
+        if (!l.playerOwned || !l.isHouse || l.job != null) return Result.INVALID
         l.listed = on; l.offer = 0; l.listTimer = 0f; return Result.OK
     }
     fun acceptOffer(l: Lot): Result {
         if (l.offer <= 0) return Result.INVALID
-        money += l.offer; sold++
-        l.house = null; l.building = null; l.upgrades = 0; l.permit = false; l.inspected = false; l.damaged = false
-        l.listed = false; l.offer = 0; l.tax = 0; l.playerOwned = true   // участок остаётся у игрока
-        return Result.OK
+        money += l.offer; sold++; clear(l); return Result.OK
     }
     fun rejectOffer(l: Lot) { l.offer = 0; l.listTimer = 0f }
+    private fun clear(l: Lot) { l.model = 0; l.upgrades = 0; l.permit = false; l.inspected = false; l.damaged = false; l.listed = false; l.offer = 0; l.tax = 0; l.rentReady = 0 }
     fun sellLot(l: Lot): Result {
         if (!l.playerOwned || !l.isEmpty || l.job != null) return Result.INVALID
         money += (l.lotPrice() * 0.75f).toInt(); l.playerOwned = false; return Result.OK
@@ -132,10 +145,10 @@ class Game(val level: Level, seed: Long = level.index.toLong() * 7919 + 13) {
     fun buyForSale(l: Lot): Result {
         if (l.forSalePrice <= 0) return Result.INVALID
         if (money < l.forSalePrice) return Result.NO_MONEY
-        money -= l.forSalePrice; l.forSalePrice = 0; l.playerOwned = true; bought++; return Result.OK
+        money -= l.forSalePrice; l.forSalePrice = 0; l.playerOwned = true; return Result.OK
     }
-    fun buyLot(l: Lot): Result {   // покупка пустого чужого участка
-        if (l.playerOwned || l.hasHouse) return Result.INVALID
+    fun buyLot(l: Lot): Result {
+        if (l.playerOwned || l.model != 0) return Result.INVALID
         if (money < l.lotPrice()) return Result.NO_MONEY
         money -= l.lotPrice(); l.playerOwned = true; return Result.OK
     }
@@ -144,12 +157,11 @@ class Game(val level: Level, seed: Long = level.index.toLong() * 7919 + 13) {
         if (money < l.tax) return Result.NO_MONEY
         money -= l.tax; l.tax = 0; return Result.OK
     }
-    fun toggleDonate() { donating = !donating }
-
+    fun toggleDonate(): Result { if (!has(BANK)) return Result.LOCKED; donating = !donating; return Result.OK }
     fun buyWorker(): Result {
         val p = workerPrice(); if (money < p) return Result.NO_MONEY
         if (trainLeft > 0) return Result.BUSY
-        money -= p; trainLeft = if (hasBuilding(BuildingType.WORKSHOP)) 5f else 9f; pendingWorkers = 1; return Result.OK
+        money -= p; trainLeft = if (has(WORKSHOP)) 5f else 9f; pendingWorkers = 1; return Result.OK
     }
     fun buyMaterials(i: Int): Result {
         if (matsOrder != null) return Result.BUSY
@@ -166,7 +178,7 @@ class Game(val level: Level, seed: Long = level.index.toLong() * 7919 + 13) {
         for (l in lots) {
             l.job?.let { j -> j.left -= dt; if (j.left <= 0) finish(l, j) }
             if (l.damaged) l.damagedFor += dt
-            if (l.tax > 0) { l.taxTimer += dt; if (l.taxTimer > 40f && level.index >= 23) { l.tax = (l.tax * 1.5f).toInt(); l.taxTimer = 0f } }
+            if (l.tax > 0) { l.taxTimer += dt; if (l.taxTimer > 40f && level.n >= 24) { l.tax = (l.tax * 1.5f).toInt(); l.taxTimer = 0f } }
             if (l.forSalePrice > 0) { l.forSaleTimer -= dt; if (l.forSaleTimer <= 0) l.forSalePrice = 0 }
             if (l.listed) {
                 if (l.offer > 0) { l.offerTimer -= dt; if (l.offerTimer <= 0) { l.offer = 0; l.listTimer = 0f } }
@@ -175,21 +187,21 @@ class Game(val level: Level, seed: Long = level.index.toLong() * 7919 + 13) {
         }
         rentTimer += dt
         if (rentTimer >= RENT_PERIOD) {
-            rentTimer = 0f; lastRentIncome = rentIncome; money += lastRentIncome
-            if (hasBuilding(BuildingType.BANK)) money += min((money * 0.01f).toInt(), 50_000)
+            rentTimer = 0f
+            for (l in lots) if (l.playerOwned && l.isHouse && !l.damaged && l.tax == 0 && l.job == null) l.rentReady += l.rent()
+            if (has(BANK)) money += minOf((money * 0.01f).toInt(), 50_000)
         }
-        // случайные события
         saleTimer -= dt
         if (saleTimer <= 0) {
-            saleTimer = 25f + rnd.nextFloat() * 15f
+            saleTimer = 20f + rnd.nextFloat() * 15f
             val c = lots.filter { !it.playerOwned && it.forSalePrice == 0 }
-            if (c.isNotEmpty()) { val l = c.random(rnd); l.forSalePrice = if (l.hasHouse) (l.value().coerceAtLeast(l.house!!.value) * 0.85f).toInt() else l.lotPrice(); l.forSaleTimer = 40f }
+            if (c.isNotEmpty()) { val l = c.random(rnd); l.forSalePrice = if (l.model != 0) (l.info!!.value.coerceAtLeast(20_000) * 0.7f).toInt() else l.lotPrice(); l.forSaleTimer = 40f }
         }
-        if (level.damageRate > 0) {
+        if (level.damage) {
             damageTimer -= dt
             if (damageTimer <= 0) {
-                damageTimer = 45f / level.damageRate * (if (hasBuilding(BuildingType.FIRE_STATION)) 2f else 1f)
-                val c = lots.filter { it.playerOwned && it.hasHouse && !it.damaged && !it.inspected && it.job == null }
+                damageTimer = (if (level.n >= 16) 30f else 45f) * (if (has(FIRE_STATION)) 2f else 1f)
+                val c = lots.filter { it.playerOwned && it.isHouse && !it.damaged && !it.inspected && it.job == null }
                 if (c.isNotEmpty()) c.random(rnd).apply { damaged = true; damagedFor = 0f }
             }
         }
@@ -197,55 +209,53 @@ class Game(val level: Level, seed: Long = level.index.toLong() * 7919 + 13) {
             taxTimerGlobal -= dt
             if (taxTimerGlobal <= 0) {
                 taxTimerGlobal = 70f
-                val c = lots.filter { it.playerOwned && it.hasHouse && it.tax == 0 && it.job == null }
-                if (c.isNotEmpty()) c.random(rnd).apply { tax = (value() * 0.05f).toInt(); taxTimer = 0f }
+                val c = lots.filter { it.playerOwned && it.isHouse && it.tax == 0 && it.job == null }
+                if (c.isNotEmpty()) c.random(rnd).apply { tax = (value() * 0.02f).toInt(); taxTimer = 0f }
             }
         } else if (donating) lots.forEach { it.tax = 0 }
-        // победа / поражение
         if (goalsDone() && lots.none { it.playerOwned && it.damaged }) status = Status.WON
-        else if (level.deadline > 0 && time >= level.deadline) status = Status.LOST
+        else if (time >= level.time) status = Status.LOST
     }
 
     private fun finish(l: Lot, j: Job) {
         l.job = null
         when (j.kind) {
-            JobKind.CONSTRUCT -> { l.house = j.house; l.building = j.building; l.upgrades = 0; if (j.house != null) constructed++ }
-            JobKind.UPGRADE -> { l.upgrades++; l.inspected = l.inspected && false; l.permit = false }
+            JobKind.CONSTRUCT -> { l.model = j.model; l.upgrades = 0; if (MODELS[j.model]?.house == true) constructed++ }
+            JobKind.UPGRADE -> { l.upgrades++; l.permit = false }
             JobKind.REPAIR -> { l.damaged = false; l.damagedFor = 0f; repaired++ }
-            JobKind.DEMOLISH -> { l.house = null; l.building = null; l.upgrades = 0; l.permit = false; l.inspected = false; l.damaged = false; l.listed = false; l.offer = 0; l.tax = 0; demolished++ }
+            JobKind.DEMOLISH -> { clear(l); demolished++ }
             JobKind.INSPECT -> { l.inspected = true; inspected++ }
             JobKind.PERMIT -> { l.permit = true; permitsBought++ }
         }
     }
 
     // ---------- Цели ----------
-    private fun owned() = lots.filter { it.playerOwned && it.hasHouse && it.job?.kind != JobKind.CONSTRUCT }
-    fun progress(g: Goal): Pair<Int, Int> {
-        val cur = when (g.kind) {
-            GoalKind.BUY_HOUSES -> bought
-            GoalKind.CONSTRUCT_HOUSES -> constructed
-            GoalKind.OWN_HOUSES -> owned().size
-            GoalKind.DEMOLISH -> demolished
-            GoalKind.BANK_DONATING -> if (donating && hasBuilding(BuildingType.BANK)) 1 else 0
-            GoalKind.EMPTY_LOTS -> lots.count { it.playerOwned && it.isEmpty }.let { if (g.n == 0) (if (it == 0) 0 else -1) else it }
-            GoalKind.STAR_HOUSES -> owned().count { it.upgrades >= 4 }
-            GoalKind.OWN_TYPE -> if (g.building != null) lots.count { it.playerOwned && it.building == g.building && it.job == null }
-                else owned().count { it.house == g.house && (!g.premier || it.premier) }
-            GoalKind.OWN_STARS -> owned().count { (g.house == null || it.house == g.house) && it.upgrades >= g.stars }
-            GoalKind.INSPECT -> inspected
-            GoalKind.CASH -> money
-            GoalKind.PERMITS -> permitsBought
-            GoalKind.PREMIER_LOTS -> lots.count { it.playerOwned && it.premier }
-            GoalKind.RENT -> potentialIncome
-            GoalKind.REPAIR -> repaired
-            GoalKind.SELL -> sold
-            GoalKind.WORKERS -> workers
+    private fun mine() = lots.filter { it.playerOwned && it.model != 0 && it.job?.kind != JobKind.CONSTRUCT }
+    fun progress(g: PG): Pair<Int, Int> {
+        val own = mine()
+        return when (g.type) {
+            "BLUEPRINT" -> (if (g.a in boughtBlueprints) 1 else 0) to 1
+            "HOUSE" -> own.count { it.model == g.a } to g.b
+            "PREMIER" -> own.count { it.model == g.a && it.premier } to g.b
+            "PRIME" -> lots.count { it.playerOwned && it.premier } to g.a
+            "UPGRADE1", "UPGRADE2", "UPGRADE3", "UPGRADE4" -> {
+                val st = g.type.last() - '0'; own.count { it.model == g.b && it.upgrades >= st } to g.a }
+            "FOURSTAR" -> own.count { it.upgrades >= 4 } to g.a
+            "RENT" -> potentialIncome to g.a
+            "MONEY" -> money to g.a
+            "WORKERS" -> workers to g.a
+            "INSPECT" -> inspected to g.a
+            "DONATE" -> (if (donating && has(BANK)) 1 else 0) to 1
+            "DEMOLISH" -> demolished to g.a
+            "REPAIR" -> repaired to g.a
+            "PERMIT" -> permitsBought to g.a
+            "SELL" -> sold to g.a
+            "FULL" -> (if (lots.none { it.model == 0 && it.job == null }) 1 else 0) to 1
+            "EMPTY" -> lots.count { it.playerOwned && (it.model == 0 || it.model == BANK) && it.job == null } to g.a
+            "COUNT" -> own.count { MODELS[it.model]?.house == true } to g.a
+            else -> 1 to 1
         }
-        return if (g.kind == GoalKind.EMPTY_LOTS && g.n == 0) (if (cur == 0) 1 else 0) to 1 else cur to g.n
     }
-    fun done(g: Goal) = progress(g).let { it.first >= it.second }
-    fun goalsDone(): Boolean {
-        if (level.casual) return money >= level.casualGoal
-        return level.goals.all { done(it) }
-    }
+    fun done(g: PG) = progress(g).let { it.first >= it.second }
+    fun goalsDone() = level.goals.all { done(it) }
 }
